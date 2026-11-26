@@ -36,3 +36,8 @@ Alterações: orientação e escala normalizadas, malha simplificada, texturas r
 - Animações: parado, andar, correr e agachar da Rocketbox (MIT); andar, correr, agachar e queda da **KinemIQ Free Animation Pack** / **Quaternius Universal Animation Library**, licença CC0, adaptadas ao esqueleto.
 
 Braços em primeira pessoa, luvas e o resto do jogo são feitos por código.
+
+## Créditos de sons e texturas
+- Tiros (pasta `snd/`): **The Free Firearm Sound Library** (OpenGameArt), licença **CC0**. Recarga: **"Gun Reload Sounds"** por SpringySpringo (OpenGameArt, CC0). Passos: **Fantozzi's Footsteps** (OpenGameArt, CC0). Os mesmos cortes usados no NK Mobile.
+- Terra do chão (`tex/ground.jpg`): **Ground048** do ambientCG (ambientcg.com), licença **CC0** (canal verde da textura do NK Mobile).
+- Céu, fumaça, eco e o resto do som são feitos por código.

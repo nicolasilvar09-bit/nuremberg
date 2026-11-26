@@ -306,13 +306,13 @@ body.touch #orderTag{top:78px}
       </div>
       <div>
         <h3>Controles (PC)</h3>
-        <kbd>WASD</kbd> andar · <kbd>Mouse</kbd> olhar/mirar · <kbd>Clique</kbd> atirar · <kbd>V</kbd> trocar câmera (primeira pessoa / tática)<br>
+        <kbd>WASD</kbd> andar · <kbd>Shift</kbd> correr · <kbd>Mouse</kbd> olhar/mirar · <kbd>Clique</kbd> atirar · <kbd>V</kbd> trocar câmera (primeira pessoa / tática)<br>
         <kbd>R</kbd> recarregar · <kbd>Q</kbd> trocar arma · <kbd>G</kbd> granada (engenheiro: mina)<br>
         <kbd>E</kbd> habilidade da classe · <kbd>F</kbd> cavar trincheira (engenheiro)<br>
         <kbd>1</kbd>–<kbd>5</kbd> ordem de líder: todos para a bandeira A–E (ou clique na bandeira lá em cima)<br>
         <kbd>Tab</kbd> placar · <kbd>Esc</kbd> pausa · <kbd>Botão direito</kbd> mirar com a arma no olho (sniper: luneta) · granada: olhe para cima para jogar mais longe
         <h3 style="margin-top:8px">Celular</h3>
-        Lado esquerdo da tela: andar. Lado direito: arraste para olhar, use o botão ATIRAR e o MIRA (liga/desliga a arma no olho). Granada: olhe para cima para jogar mais longe. O botão MAPA troca para a visão de cima. Toque numa bandeira lá em cima para dar ordem.
+        Lado esquerdo da tela: andar (empurre o joystick até o fim para correr). Lado direito: arraste para olhar, use o botão ATIRAR e o MIRA (liga/desliga a arma no olho). Granada: olhe para cima para jogar mais longe. O botão MAPA troca para a visão de cima. Toque numa bandeira lá em cima para dar ordem.
       </div>
     </div>
   </div>
@@ -710,6 +710,125 @@ const SFX = {
   whistle(x, y) { const v = this.vol(x, y); if (v > .05) this.tone(1300, 1.1, 'sine', .05 * v + .02, 380); },
 };
 
+// ---------- sons gravados de verdade (CC0, os mesmos do NK) ----------
+// tiros: "The Free Firearm Sound Library" (perto e de longe) · recarga: "Gun Reload Sounds" · passos: "Fantozzi's Footsteps"
+const SND = { buf: {}, loading: false };
+const GUN_REAL = { rifle: ['sr2', 1], fuzil: ['ar', 1], fuzilR: ['ar', 1.07], smg: ['smg', 1], carabina: ['dmr', 1], mg: ['ar', .88], escopeta: ['sgp', 1], pistola: ['p45', 1] };
+const SND_FILES = [...['ar', 'sr2', 'smg', 'dmr', 'sgp', 'p45'].flatMap(k => [k + '1', k + '2', k + '_far']),
+  'rl_in', 'rl_out', 'rl_bolt', 'rl_pump', 'rl_slide', ...['L1', 'L2', 'L3', 'R1', 'R2', 'R3'].map(k => 'step_sand' + k)];
+function sndLoad() {
+  const c = SFX.ctx; if (SND.loading || !c) return; SND.loading = true;
+  for (const f of SND_FILES) {
+    fetch((window.SND_DATA && SND_DATA[f]) || `snd/${f}.mp3`).then(r => r.arrayBuffer())
+      .then(ab => new Promise((ok, no) => c.decodeAudioData(ab, ok, no))).then(b => { SND.buf[f] = b; }).catch(() => { });
+  }
+}
+// eco de campo aberto: volta das trincheiras e muros, perde os agudos
+function fieldImpulse(c) {
+  const n = Math.floor(c.sampleRate * 1.8), b = c.createBuffer(2, n, c.sampleRate);
+  for (let ch = 0; ch < 2; ch++) {
+    const d = b.getChannelData(ch); let lp = 0;
+    for (let i = 0; i < n; i++) {
+      const t = i / c.sampleRate; let e = Math.exp(-t * 2.4) * .12;
+      for (const [at, w] of [[.1 + ch * .02, .5], [.3 - ch * .03, .38], [.62 + ch * .05, .25], [1.05, .14]]) e += w * Math.exp(-Math.abs(t - at) * 60);
+      lp += ((Math.random() * 2 - 1) * e - lp) * .18; d[i] = lp;
+    }
+  }
+  return b;
+}
+Object.assign(SFX, {
+  // toca uma gravação no mapa: some com a distância, abafa de longe, chega atrasada e vem do lado certo
+  sample(name, x, y, vol, opt = {}) {
+    const c = this.ctx, b = SND.buf[name]; if (!c || !b || !settings.sound || vol < .01) return false;
+    const s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();
+    s.buffer = b; s.playbackRate.value = opt.rate || 1;
+    f.type = 'lowpass'; f.frequency.value = opt.lp || 16000; f.Q.value = .5;
+    g.gain.value = Math.min(1.6, vol);
+    let node = s.connect(f).connect(g);
+    if (x !== undefined && c.createStereoPanner) {
+      const dx = x - cam.x, dy = y - cam.y, d = Math.hypot(dx, dy);
+      if (d > 20) { const a = FPSV && player ? player.ang : 0, rx = FPSV ? -Math.sin(a) : 1, ry = FPSV ? Math.cos(a) : 0, p = c.createStereoPanner(); p.pan.value = clamp((dx * rx + dy * ry) / d, -.85, .85); node = node.connect(p); }
+    }
+    node.connect(this.master);
+    if (opt.wet && this.verb) { const w = c.createGain(); w.gain.value = opt.wet; node.connect(w).connect(this.verb); }
+    s.start(c.currentTime + (opt.delay || 0)); return true;
+  },
+  shot(wid, x, y, me) {
+    if (!this.ok()) return;
+    const R = GUN_REAL[wid], d = me ? 0 : Math.hypot(x - cam.x, y - cam.y);
+    if (R && SND.buf[R[0] + '1']) {
+      if (this.n > 16 || d > 2800) return; this.n++; setTimeout(() => this.n--, 60);
+      const far = d > 650, name = far && SND.buf[R[0] + '_far'] ? R[0] + '_far' : R[0] + (Math.random() < .5 ? 1 : 2);
+      const v = (far ? 1.6 : 1) / (1 + d / 380) * (me ? .85 : .8);
+      const lp = far ? Math.max(650, 9000 / (1 + (d - 650) / 500)) : 16000;
+      this.sample(name, x, y, v, { rate: R[1] * (.97 + Math.random() * .06), lp, wet: .14 + Math.min(.45, d / 2400), delay: me ? 0 : Math.min(.35, d / 30 / 343) });
+      if (me && wid === 'rifle') setTimeout(() => this.sample('rl_bolt', undefined, undefined, .5), 420);
+      if (me && wid === 'escopeta') setTimeout(() => this.sample('rl_pump', undefined, undefined, .55), 300);
+      return;
+    }
+    this.play(WEAPONS[wid].snd, x, y);
+  },
+  // bala passando perto da cabeça: estalo seco
+  crack(x, y) {
+    if (!this.ok()) return; const c = this.ctx, t = c.currentTime;
+    const s = c.createBufferSource(); s.buffer = this.noise;
+    const f = c.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = 2500;
+    const g = c.createGain(); g.gain.setValueAtTime(.32, t); g.gain.exponentialRampToValueAtTime(.001, t + .07);
+    let node = s.connect(f).connect(g);
+    if (c.createStereoPanner && player) { const a = FPSV ? player.ang : 0, d = Math.hypot(x - player.x, y - player.y) || 1, p = c.createStereoPanner(); p.pan.value = clamp(((x - player.x) * (FPSV ? -Math.sin(a) : 1) + (y - player.y) * (FPSV ? Math.cos(a) : 0)) / d, -.8, .8); node = node.connect(p); }
+    node.connect(this.master); s.start(t, Math.random() * .5, .09);
+  },
+});
+// liga a mesa de som (compressor + eco) e começa a baixar as gravações no primeiro toque/clique
+(function hookSfxInit() {
+  const base = SFX.init.bind(SFX);
+  SFX.init = function () {
+    const had = !!this.ctx; base(); if (had || !this.ctx) return;
+    try {
+      const c = this.ctx, comp = c.createDynamicsCompressor();
+      comp.threshold.value = -14; comp.knee.value = 10; comp.ratio.value = 5; comp.attack.value = .003; comp.release.value = .2;
+      this.master.disconnect(); this.master.connect(comp); comp.connect(c.destination);
+      this.verb = c.createConvolver(); this.verb.buffer = fieldImpulse(c); this.verb.connect(this.master);
+    } catch (e) { }
+    sndLoad();
+  };
+})();
+// bala inimiga passando a menos de ~1,8 m de você
+function whiz(b, x0, y0, x1, y1) {
+  const p = player; if (b.whz || !p || !p.alive || b.team === p.team) return;
+  const vx = x1 - x0, vy = y1 - y0, l2 = vx * vx + vy * vy || 1, t = clamp(((p.x - x0) * vx + (p.y - y0) * vy) / l2, 0, 1);
+  const cx = x0 + vx * t, cy = y0 + vy * t;
+  if ((cx - p.x) ** 2 + (cy - p.y) ** 2 < 55 * 55) { b.whz = 1; SFX.crack(cx, cy); }
+}
+// recarga em fases (tira o pente, põe, puxa o ferrolho) e passos de quem anda perto
+const RLS = { st: -1 };
+const _stepAcc = new Map();
+function worldSounds(dt) {
+  if (!SFX.ok()) return;
+  const u = player;
+  if (u && u.alive && u.reloadT > 0) {
+    const sl = u.w[u.reloadSlot] || u.w[u.wi], wid = sl.id, rp = 1 - u.reloadT / WEAPONS[wid].reload;
+    if (RLS.st < 0) RLS.st = 0;
+    if (RLS.st === 0 && rp > .06) { RLS.st = 1; SFX.sample(wid === 'escopeta' ? 'rl_pump' : 'rl_out', undefined, undefined, .55); }
+    if (RLS.st === 1 && rp > .6) { RLS.st = 2; SFX.sample(wid === 'escopeta' ? 'rl_pump' : 'rl_in', undefined, undefined, .6); }
+    if (RLS.st === 2 && rp > .86) { RLS.st = 3; SFX.sample(wid === 'pistola' ? 'rl_slide' : 'rl_bolt', undefined, undefined, .55); }
+  } else RLS.st = -1;
+  let n = 0;
+  for (const a of units) {
+    if (!a.alive || a.downed) { _stepAcc.delete(a); continue; }
+    const last = _stepAcc.get(a); _stepAcc.set(a, { x: a.x, y: a.y, acc: last ? last.acc : 0 });
+    if (!last) continue;
+    const mv = Math.hypot(a.x - last.x, a.y - last.y); if (mv > 90 || mv < .2) continue;
+    const d = Math.hypot(a.x - cam.x, a.y - cam.y); if (d > 520) continue;
+    const st = _stepAcc.get(a); st.acc = last.acc + mv;
+    const stride = a.sprint ? 54 : 44; if (st.acc < stride) continue; st.acc -= stride;
+    if (n++ > 4) continue;
+    a._side = !a._side;
+    const me = a === player, v = me ? .22 : .42 / (1 + d / 110);
+    SFX.sample(`step_sand${a._side ? 'L' : 'R'}${1 + ((Math.random() * 3) | 0)}`, me ? undefined : a.x, me ? undefined : a.y, v, { rate: .92 + Math.random() * .16, lp: me ? 9000 : 5000 });
+  }
+}
+
 // ---------- estado ----------
 const cv = $('game'), ctx = cv.getContext('2d');
 const mm = $('minimap'), mctx = mm.getContext('2d');
@@ -888,7 +1007,7 @@ function fire(u) {
   }
   u.revealT = 1; u.shotT = time;
   parts.push({ x: mx + Math.cos(u.ang) * 4, y: my + Math.sin(u.ang) * 4, vx: 0, vy: 0, life: .05, max: .05, size: Wp.thick * 3 + 4, type: 'flash' });
-  SFX.play(Wp.snd, u.x, u.y);
+  SFX.shot(s.id, u.x, u.y, u === player);
   if (u.isPlayer) cam.shake = Math.max(cam.shake, Wp.dmg > 50 ? 5 : Wp.pellets > 1 ? 4 : 1.4), vmKick = 1;
   if (s.mag === 0) startReload(u);
 }
@@ -909,7 +1028,7 @@ function damage(u, amt, src, weap, o = {}) {
   if (u.ai && src && src.alive && src.team !== u.team && (!u.ai.target || Math.random() < .3)) { u.ai.target = src; u.ai.react = Math.min(u.ai.react, .3); }
   if (src && src.isPlayer && src !== u) { hitT = .15; SFX.tone(1400, .03, 'square', .04); }
   if (src && src.remote && src !== u && src.team !== u.team) netEv(['h', src.id, u.hp <= 0 ? 1 : 0]);
-  if (u.isPlayer) { dmgFlash = Math.min(1, dmgFlash + amt / 55); cam.shake = Math.max(cam.shake, 3); }
+  if (u.isPlayer) { dmgFlash = Math.min(1, dmgFlash + amt / 55); cam.shake = Math.max(cam.shake, 3); if (src && src !== u) hitFrom(src.x, src.y); }
   for (let i = 0; i < 3; i++) parts.push({ x: u.x, y: u.y, vx: rand(-60, 60), vy: rand(-60, 60), life: .4, max: .4, size: rand(2, 4), type: 'blood' });
   if (u.hp <= 0) down(u, src, weap, !!o.head, !!o.gib);
 }
@@ -1253,7 +1372,7 @@ function updateUnit(u, dt) {
     if (u.reloadT <= 0) { const s = u.w[u.reloadSlot], Wp = WEAPONS[s.id]; const take = Math.min(Wp.mag - s.mag, s.res); s.mag += take; s.res -= take; }
   }
   const C = CLASSES[u.cls]; const tl = tileAt(u.x, u.y);
-  let spd = C.speed * (u.buffT > 0 ? 1.25 : 1) * (u.dashT > 0 ? 1.9 : 1) * (u.slowT > 0 ? .6 : 1) * (u.ads ? .62 : 1);
+  let spd = C.speed * (u.buffT > 0 ? 1.25 : 1) * (u.dashT > 0 ? 1.9 : 1) * (u.slowT > 0 ? .6 : 1) * (u.ads ? .62 : 1) * (u.sprint && !u.deployed ? 1.38 : 1);
   if (tl === T.WIRE && u.cls !== 'engenheiro') spd *= .45; else if (tl === T.TRENCH) spd *= .92; else if (tl === T.CRATER) spd *= .9;
   if (u.wantFire && u.cls !== 'assalto') spd *= .8;
   if (u.deployed) spd = 0;
@@ -1313,6 +1432,7 @@ function updateBullets(dt) {
       const t = s / steps, px = b.x + (nx - b.x) * t, py = b.y + (ny - b.y) * t;
       if (BLOCK(tileAt(px, py))) { ex = px; ey = py; dead = true; for (let k = 0; k < 3; k++) parts.push({ x: px, y: py, vx: rand(-90, 90), vy: rand(-90, 90), life: .25, max: .25, size: 2, type: 'spark' }); break; }
     }
+    whiz(b, b.x, b.y, ex, ey);
     let hu = null, ht = 2;
     for (const u of units) {
       if (!u.alive || u.downed || u.team === b.team || u.id === b.skip) continue;
@@ -1426,18 +1546,21 @@ function fpsInput(u, dt) {
   if (keys.ArrowLeft) u.ang -= dt * 2.4; if (keys.ArrowRight) u.ang += dt * 2.4;
   if (touch.move) { const dx = touch.move.x - touch.move.ox, dy = touch.move.y - touch.move.oy, l = Math.hypot(dx, dy); if (l > 8) { const k = Math.min(1, l / 55); s = dx / l * k; f = -dy / l * k; } }
   const l = Math.hypot(f, s); if (l > 1) { f /= l; s /= l; }
+  // correr: Shift no PC; no celular, empurrar o joystick até o fim para a frente
+  const stickFull = touch.move && Math.hypot(touch.move.x - touch.move.ox, touch.move.y - touch.move.oy) > 62;
+  u.sprint = (keys.ShiftLeft || keys.ShiftRight || stickFull) && f > .7 && !mouse.down && !touch.fire && !u.deployed && u.reloadT <= 0;
   const c = Math.cos(u.ang), sn = Math.sin(u.ang);
   u.mvx = c * f - sn * s; u.mvy = sn * f + c * s;
   if ((f || s) && u.deployed) u.deployed = false;
   if (isTouch) aimAssist(u, dt, touch.fire ? .12 : .07, touch.fire ? 5 : 2);
   u.wantFire = isTouch ? !!touch.fire : mouse.down;
-  u.ads = wantAds();
+  u.ads = wantAds() && !u.sprint;
 }
 function playerInput(dt) {
   const u = player;
   if (state !== 'play' || !u.alive || u.downed) { if (u) { u.wantFire = false; u.mvx = u.mvy = 0; } return; }
   if (fpsOn()) { fpsInput(u, dt); return; }
-  u.ads = false;
+  u.ads = false; u.sprint = !isTouch && (keys.ShiftLeft || keys.ShiftRight) && !mouse.down;
   let mx = 0, my = 0;
   if (keys.KeyW || keys.ArrowUp) my -= 1; if (keys.KeyS || keys.ArrowDown) my += 1;
   if (keys.KeyA || keys.ArrowLeft) mx -= 1; if (keys.KeyD || keys.ArrowRight) mx += 1;
@@ -2048,7 +2171,7 @@ function fillVmArm(g, side, fore, pistol) {
 const vmArmL = new THREE.Group(), vmArmR = new THREE.Group(); vmArms.add(vmArmL, vmArmR);
 const vmFlash = new THREE.Mesh(new THREE.PlaneGeometry(.13, .13), new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: .95, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending }));
 const vmFlashLight = new THREE.PointLight(0xffb060, 0, 1.6, 2); vmScene.add(vmFlashLight);
-const vm = { adsK: 0, top: .06, key: '', walk: 0, swx: 0, swy: 0, lastAng: 0, lastPitch: 0, recoil: 0, swap: 0 };
+const vm = { run: 0, adsK: 0, top: .06, key: '', walk: 0, swx: 0, swy: 0, lastAng: 0, lastPitch: 0, recoil: 0, swap: 0 };
 function buildViewmodel(u) {
   const wid = u.w[u.wi] ? u.w[u.wi].id : 'pistola', r = REALGUN[wid], ready = r && r.obj, key = wid + u.team + (ready ? 'r' : 'b');
   if (vm.key === key) return;
@@ -2071,7 +2194,7 @@ function buildViewmodel(u) {
 function renderViewmodel(dt) {
   const u = player; buildViewmodel(u);
   const moving = Math.abs(u.mvx) + Math.abs(u.mvy) > .1 && !u.deployed;
-  if (moving) vm.walk += dt * CLASSES[u.cls].speed * .06;
+  if (moving) vm.walk += dt * CLASSES[u.cls].speed * .06 * (u.sprint ? 1.35 : 1);
   // a arma atrasa um pouco ao virar (peso), balança com os passos e respira parada
   const dy = angDiff(vm.lastAng, u.ang), dp = cam.pitch - vm.lastPitch; vm.lastAng = u.ang; vm.lastPitch = cam.pitch;
   const sk = 1 - Math.exp(-dt * 9);
@@ -2085,14 +2208,47 @@ function renderViewmodel(dt) {
   const magJ = u.reloadT > 0 && rp > .55 && rp < .68 ? Math.sin((rp - .55) / .13 * Math.PI) : 0;
   const swapK = Math.sin(vm.swap * Math.PI / 2), down = u.downed ? .08 : 0, pis = u.w[u.wi].id === 'pistola' ? 1 : 0;
   vm.adsK += ((u.ads ? 1 : 0) - vm.adsK) * (1 - Math.exp(-dt * 14)); const ak = vm.adsK, hk = 1 - ak, sw = 1 - ak * .75;
-  VM.position.set((.14 - pis * .04) * hk + vm.swx * .35 * sw + bobX * sw - rk * .1, (-.1 + pis * .045) * hk - vm.top * VM.scale.y * ak + vm.swy * .25 * sw + bobY * sw - rk * -.075 + magJ * .012 - swapK * .12 - down, -.3 - .05 * ak + vm.recoil * .045 * (1 - ak * .5) - rk * .05);
-  VM.rotation.set(-vm.swy * .6 * sw + vm.recoil * .09 * (1 - ak * .6) + rk * .28 + magJ * .06 + swapK * .3, vm.swx * .9 * sw + rk * .4, vm.swx * .5 * sw + rk * .22);
+  vm.run += ((u.sprint && moving ? 1 : 0) - vm.run) * Math.min(1, dt * 8); const rn = vm.run;
+  VM.position.set((.14 - pis * .04) * hk + vm.swx * .35 * sw + bobX * sw - rk * .1, (-.1 + pis * .045) * hk - vm.top * VM.scale.y * ak + vm.swy * .25 * sw + bobY * sw - rk * -.075 + magJ * .012 - swapK * .12 - down, -.3 - .05 * ak + vm.recoil * .045 * (1 - ak * .5) - rk * .05 + rn * .03);
+  VM.position.x -= rn * .05; VM.position.y -= rn * .045;
+  VM.rotation.set(-vm.swy * .6 * sw + vm.recoil * .09 * (1 - ak * .6) + rk * .28 + magJ * .06 + swapK * .3 - rn * .35, vm.swx * .9 * sw + rk * .4 + rn * .55, vm.swx * .5 * sw + rk * .22 + rn * .25);
   vmFlash.visible = vmKick > .65; if (vmFlash.visible) { vmFlash.rotation.z = Math.random() * 3; vmFlash.scale.setScalar(.8 + Math.random() * .5); }
   vmFlashLight.intensity = vmKick > .6 ? 2.2 * vmKick : 0; vmFlashLight.position.set(.1, 0, -.7);
   vmCam.aspect = W / H; vmCam.fov = clamp(2 * Math.atan(1 / vmCam.aspect) * 180 / Math.PI, 44, 74); vmCam.updateProjectionMatrix(); // como no NK: 90° na horizontal
   renderer.autoClear = false; renderer.clearDepth(); renderer.render(vmScene, vmCam); renderer.autoClear = true;
 }
-const SKY_TAT = new THREE.Color(FOGC), SKY_FPS = new THREE.Color(0x4a473f);
+const SKY_TAT = new THREE.Color(FOGC), SKY_FPS = new THREE.Color(0x67635a);
+// céu de campo de batalha: nublado, fumaça no horizonte (feito por código, só aparece em primeira pessoa)
+const skyDome = (() => {
+  const c = document.createElement('canvas'); c.width = 1024; c.height = 512; const g = c.getContext('2d');
+  const gr = g.createLinearGradient(0, 0, 0, 256); gr.addColorStop(0, '#3e434a'); gr.addColorStop(.55, '#5d5f5e'); gr.addColorStop(1, '#67635a');
+  g.fillStyle = gr; g.fillRect(0, 0, 1024, 256); g.fillStyle = '#67635a'; g.fillRect(0, 256, 1024, 256);
+  let sd = 7; const rnd = () => (sd = (sd * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < 260; i++) {
+    const y = 30 + Math.pow(rnd(), .8) * 215, x = rnd() * 1024, rw = (40 + rnd() * 120) * (1 - y / 400), rh = rw * (.25 + rnd() * .2), light = rnd() < .55;
+    for (const ox of [0, -1024, 1024]) {
+      const rg = g.createRadialGradient(x + ox, y, 0, x + ox, y, rw);
+      rg.addColorStop(0, light ? 'rgba(150,148,140,.22)' : 'rgba(40,42,46,.22)'); rg.addColorStop(1, 'rgba(0,0,0,0)');
+      g.save(); g.translate(x + ox, y); g.scale(1, rh / rw); g.translate(-(x + ox), -y); g.fillStyle = rg; g.beginPath(); g.arc(x + ox, y, rw, 0, 7); g.fill(); g.restore();
+    }
+  }
+  // brilho do sol atrás das nuvens e fumaça escura subindo no horizonte
+  const sg = g.createRadialGradient(300, 120, 0, 300, 120, 160); sg.addColorStop(0, 'rgba(255,225,180,.35)'); sg.addColorStop(1, 'rgba(255,225,180,0)'); g.fillStyle = sg; g.fillRect(0, 0, 1024, 256);
+  for (const sx of [130, 470, 780]) for (let k = 0; k < 9; k++) { const y = 254 - k * 5.5, x = sx + k * k * .9, r = 14 + k * 4.5, rg = g.createRadialGradient(x, y, 0, x, y, r); rg.addColorStop(0, `rgba(34,32,30,${.3 - k * .028})`); rg.addColorStop(1, 'rgba(34,32,30,0)'); g.fillStyle = rg; g.save(); g.translate(x, y); g.scale(1.6, .55); g.beginPath(); g.arc(0, 0, r, 0, 7); g.restore(); g.fill(); }
+  const t = new THREE.CanvasTexture(c);
+  const m = new THREE.Mesh(new THREE.SphereGeometry(2400, 32, 16), new THREE.MeshBasicMaterial({ map: t, side: THREE.BackSide, fog: false, depthWrite: false }));
+  m.renderOrder = -1; m.visible = false; scene.add(m); return m;
+})();
+// detalhe de terra de verdade no chão (ambientCG Ground048, CC0) — some de longe, aparece de perto
+{
+  const dt = new THREE.TextureLoader().load((window.TEX_DATA && TEX_DATA.ground) || 'tex/ground.jpg');
+  dt.wrapS = dt.wrapT = THREE.RepeatWrapping; dt.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  groundMesh.material.onBeforeCompile = sh => {
+    sh.uniforms.detailMap = { value: dt };
+    sh.fragmentShader = 'uniform sampler2D detailMap;\n' + sh.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n  diffuseColor.rgb *= .5 + texture2D(detailMap, vUv * vec2(' + (WW / 140).toFixed(1) + ', ' + (WH / 140).toFixed(1) + ')).g;');
+  };
+  groundMesh.material.needsUpdate = true;
+}
 function fpsCamera(dt) {
   const u = player, ud = u.g && u.g.userData;
   const gh = ud ? ud.vy : groundH(u.x, u.y);
@@ -2100,7 +2256,7 @@ function fpsCamera(dt) {
   const eye = gh + (u.downed ? 12 : u.deployed ? 34 : 44) + (moving ? Math.sin(vm.walk * 2) * 1.1 : 0);
   cam.eye = cam.eye === undefined ? eye : lerp(cam.eye, eye, Math.min(1, dt * 12));
   cam.x = u.x; cam.y = u.y;
-  const fov = scoped() ? 22 : u.ads ? 50 : 72; cam.fov = lerp(cam.fov, fov, Math.min(1, dt * 10));
+  const fov = scoped() ? 22 : u.ads ? 50 : u.sprint && Math.abs(u.mvx) + Math.abs(u.mvy) > .3 ? 78 : 72; cam.fov = lerp(cam.fov, fov, Math.min(1, dt * 10));
   cam.shake = Math.max(0, cam.shake - dt * 30);
   const j = cam.shake * .0025, yaw = u.ang + (Math.random() - .5) * j, pitch = cam.pitch + (Math.random() - .5) * j + vm.recoil * .025;
   camera.fov = cam.fov; camera.near = 2; camera.far = 2900; camera.aspect = W / H; camera.updateProjectionMatrix();
@@ -2108,7 +2264,7 @@ function fpsCamera(dt) {
   camera.lookAt(u.x + Math.cos(yaw) * Math.cos(pitch) * 100, cam.eye + Math.sin(pitch) * 100, u.y + Math.sin(yaw) * Math.cos(pitch) * 100);
   camera.updateMatrixWorld();
   FOC = H / (2 * Math.tan(cam.fov * Math.PI / 360)); PX = FOC / 400; cam.z = PX;
-  scene.background = SKY_FPS; scene.fog.color.copy(SKY_FPS);
+  scene.background = SKY_FPS; scene.fog.color.copy(SKY_FPS); skyDome.visible = true; skyDome.position.set(u.x, 0, u.y);
   scene.fog.near = scoped() ? 900 : 380; scene.fog.far = scoped() ? 2900 : 2100;
   sun.position.set(u.x - 450, 1000, u.y + 550); sun.target.position.set(u.x + Math.cos(u.ang) * 500, 0, u.y + Math.sin(u.ang) * 500); sun.target.updateMatrixWorld();
 }
@@ -2117,7 +2273,7 @@ function render(dt) {
   FPSV = fpsOn();
   if (document.body.classList.contains('fps') !== FPSV) document.body.classList.toggle('fps', FPSV);
   if (FPSV) { fpsCamera(dt); renderWorld(dt); return; }
-  if (camera.near !== 20) { camera.near = 20; camera.far = 9000; camera.fov = FOV; scene.background = SKY_TAT; scene.fog.color.copy(SKY_TAT); cam.eye = undefined; }
+  if (camera.near !== 20) { camera.near = 20; camera.far = 9000; camera.fov = FOV; scene.background = SKY_TAT; scene.fog.color.copy(SKY_TAT); cam.eye = undefined; skyDome.visible = false; }
   // câmera
   if (player && state !== 'menu') {
     let tx = player.x, ty = player.y;
@@ -2163,6 +2319,8 @@ function renderWorld(dt) {
   if (settings.rain) drawRain(dt);
   if (player && orders[player.team] >= 0) offscreenArrow(flags[orders[player.team]]);
   if (sc) drawScope();
+  drawHitDirs(dt);
+  worldSounds(dt);
   if (FPSV) { if (!player.downed && state === 'play') drawCenterCross(); }
   else if (player && player.alive && !player.downed && state === 'play' && !isTouch) drawCrosshair();
   else if (player && player.alive && isTouch && state === 'play') drawTouchAim();
@@ -2290,6 +2448,20 @@ function drawCrosshair() {
   if (dist > Wp.range) { ctx.fillStyle = 'rgba(240,120,100,.8)'; ctx.font = `${11 * s}px Inter, sans-serif`; ctx.textAlign = 'center'; ctx.fillText('fora de alcance', x, y + 26 * s); }
 }
 // mira fixa no centro (primeira pessoa): abertura = dispersão real da arma
+const hitDirs = [];
+function hitFrom(x, y) { hitDirs.push({ x, y, t: 1.3 }); if (hitDirs.length > 4) hitDirs.shift(); }
+function drawHitDirs(dt) {
+  if (!player || !player.alive) { hitDirs.length = 0; return; }
+  const cx = W / 2, cy = H / 2, r = Math.min(W, H) * .2;
+  for (let i = hitDirs.length - 1; i >= 0; i--) {
+    const h = hitDirs[i]; h.t -= dt; if (h.t <= 0) { hitDirs.splice(i, 1); continue; }
+    const a = Math.atan2(h.y - player.y, h.x - player.x), th = FPSV ? angDiff(player.ang, a) - Math.PI / 2 : a;
+    ctx.strokeStyle = `rgba(230,40,25,${Math.min(1, h.t) * .85})`; ctx.lineWidth = 7 * DPR; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.arc(cx, cy, r, th - .32, th + .32); ctx.stroke();
+    ctx.fillStyle = ctx.strokeStyle; ctx.beginPath(); ctx.moveTo(cx + Math.cos(th) * (r + 18 * DPR), cy + Math.sin(th) * (r + 18 * DPR)); ctx.lineTo(cx + Math.cos(th - .09) * (r + 4 * DPR), cy + Math.sin(th - .09) * (r + 4 * DPR)); ctx.lineTo(cx + Math.cos(th + .09) * (r + 4 * DPR), cy + Math.sin(th + .09) * (r + 4 * DPR)); ctx.fill();
+  }
+  ctx.lineCap = 'butt';
+}
 function drawCenterCross() {
   const x = W / 2, y = H / 2, s = DPR, u = player, Wp = WEAPONS[u.w[u.wi].id];
   if (vm.adsK > .6) { ctx.fillStyle = hitT > 0 ? '#ff6a50' : killT > 0 ? '#ff4030' : 'rgba(255,90,60,.95)'; ctx.beginPath(); ctx.arc(x, y, 2.2 * s, 0, 7); ctx.fill(); return; }
@@ -2693,7 +2865,7 @@ function hostOnInput(id, p) {
   if (isFinite(+p.a)) u.ang = +p.a;
   u.mvx = clamp(+p.mx || 0, -1, 1); u.mvy = clamp(+p.my || 0, -1, 1);
   if (u.mvx || u.mvy) u.deployed = false;
-  u.wantFire = !!p.f; u.ads = !!p.ad;
+  u.wantFire = !!p.f; u.ads = !!p.ad; u.sprint = !!p.sp;
 }
 function hostAction(u, a) {
   if (!Array.isArray(a)) return;
@@ -2775,7 +2947,7 @@ function sendHello() {
 function sendInput() {
   if (!NET.up || !NET.upOk) return;
   const u = player; if (!u) return;
-  const p = { x: Math.round(u.x), y: Math.round(u.y), a: Math.round(u.ang * 100) / 100, mx: r1(u.mvx), my: r1(u.mvy), f: u.wantFire ? 1 : 0, ad: u.ads ? 1 : 0, l: u.life };
+  const p = { x: Math.round(u.x), y: Math.round(u.y), a: Math.round(u.ang * 100) / 100, mx: r1(u.mvx), my: r1(u.mvy), f: u.wantFire ? 1 : 0, ad: u.ads ? 1 : 0, sp: u.sprint ? 1 : 0, l: u.life };
   if (NET.actQ.length) { p.act = NET.actQ.slice(0, 8); NET.actQ = []; }
   try { NET.up.send({ type: 'broadcast', event: 'in', payload: p }); } catch (e) {}
 }
@@ -2849,7 +3021,7 @@ function onSnap(p) {
     u.prot = bits & 16 ? 1 : 0; u.dashT = bits & 32 ? 1 : 0; u.focusT = bits & 128 ? 1 : 0; u.buffT = bits & 256 ? 1 : 0; u.slowT = bits & 512 ? 1 : 0;
     if (u !== player) u.reloadT = bits & 64 ? .5 : 0;
     const hp = a[4];
-    if (u === player && u.alive && wasAlive && hp < u.hp - .5) { dmgFlash = Math.min(1, dmgFlash + (u.hp - hp) / 55); cam.shake = Math.max(cam.shake, 3); }
+    if (u === player && u.alive && wasAlive && hp < u.hp - .5) { dmgFlash = Math.min(1, dmgFlash + (u.hp - hp) / 55); cam.shake = Math.max(cam.shake, 3); let best = null, bd = 1e12; for (const o of units) { if (o.team === u.team || !o.alive || !o.firing) continue; const dd = (o.x - u.x) ** 2 + (o.y - u.y) ** 2; if (dd < bd) { bd = dd; best = o; } } if (best) hitFrom(best.x, best.y); }
     u.hp = hp; u.maxHp = CLASSES[u.cls].hp; u.wi = a[7] ? 1 : 0; u.life = a[8];
     const x = a[1], y = a[2], ang = a[3] / 100;
     if (u === player) {
@@ -2886,7 +3058,7 @@ function visualShot(u) {
   const mx = u.x + Math.cos(u.ang) * 20, my = u.y + Math.sin(u.ang) * 20;
   for (let i = 0; i < Math.min(Wp.pellets, 4); i++) { const a = u.ang + (Math.random() + Math.random() - 1) * Wp.spread; bullets.push({ x: mx, y: my, vx: Math.cos(a) * Wp.speed, vy: Math.sin(a) * Wp.speed, range: Wp.range, trav: 0, head: false, team: u.team }); }
   parts.push({ x: mx + Math.cos(u.ang) * 4, y: my + Math.sin(u.ang) * 4, vx: 0, vy: 0, life: .05, max: .05, size: Wp.thick * 3 + 4, type: 'flash' });
-  SFX.play(Wp.snd, u.x, u.y);
+  SFX.shot(u.w[u.wi] ? u.w[u.wi].id : 'pistola', u.x, u.y, u === player);
   if (u === player) cam.shake = Math.max(cam.shake, Wp.dmg > 50 ? 5 : Wp.pellets > 1 ? 4 : 1.4), vmKick = 1;
   return Wp.rate;
 }
@@ -2897,7 +3069,7 @@ function clientUpdate(dt) {
     playerInput(dt);
     if (u.alive && !u.downed && !u.deployed && (u.mvx || u.mvy)) {
       const C = CLASSES[u.cls], tl = tileAt(u.x, u.y);
-      let spd = C.speed * (u.buffT > 0 ? 1.25 : 1) * (u.dashT > 0 ? 1.9 : 1) * (u.slowT > 0 ? .6 : 1) * (u.ads ? .62 : 1);
+      let spd = C.speed * (u.buffT > 0 ? 1.25 : 1) * (u.dashT > 0 ? 1.9 : 1) * (u.slowT > 0 ? .6 : 1) * (u.ads ? .62 : 1) * (u.sprint && !u.deployed ? 1.38 : 1);
       if (tl === T.WIRE && u.cls !== 'engenheiro') spd *= .45; else if (tl === T.TRENCH) spd *= .92; else if (tl === T.CRATER) spd *= .9;
       if (u.wantFire && u.cls !== 'assalto') spd *= .8;
       moveUnit(u, u.mvx * spd * dt, u.mvy * spd * dt);
@@ -2921,7 +3093,7 @@ function clientUpdate(dt) {
   }
   for (let i = bullets.length - 1; i >= 0; i--) {
     const b = bullets[i], nx = b.x + b.vx * dt, ny = b.y + b.vy * dt;
-    let dead = BLOCK(tileAt(nx, ny));
+    let dead = BLOCK(tileAt(nx, ny)); whiz(b, b.x, b.y, nx, ny);
     if (!dead) for (const o of units) { if (!o.alive || o.downed || o.team === b.team) continue; if (segCircle(b.x, b.y, nx, ny, o.x, o.y, o.r) >= 0) { dead = true; break; } }
     b.trav += Math.hypot(nx - b.x, ny - b.y); b.x = nx; b.y = ny;
     if (dead || b.trav > b.range) bullets.splice(i, 1);
