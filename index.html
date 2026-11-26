@@ -444,9 +444,9 @@ const CLASS_ORDER = ['fuzileiro', 'sniper', 'medico', 'engenheiro', 'metralhador
 const COMPOSITION = ['fuzileiro','fuzileiro','fuzileiro','fuzileiro','fuzileiro','fuzileiro','sniper','sniper','medico','medico','medico','engenheiro','engenheiro','metralhador','metralhador','assalto','assalto','assalto','radio','radio'];
 
 const DIFFS = {
-  recruta:  { err: .34, errMin: .1,  decay: .12, react: 1.45 },
-  veterano: { err: .25, errMin: .06, decay: .18, react: 1.0 },
-  elite:    { err: .17, errMin: .03, decay: .26, react: .7 },
+  recruta:  { err: .34, errMin: .1,  decay: .12, react: 1.45, lead: .45 },
+  veterano: { err: .25, errMin: .06, decay: .18, react: 1.0, lead: .8 },
+  elite:    { err: .17, errMin: .03, decay: .26, react: .7, lead: 1 },
 };
 const ENEMY_NAMES = ['Legião Cinzenta', 'Coluna de Aço', 'Regimento Corvo', 'Brigada Tempestade', 'Batalhão do Norte', 'Guarda de Ferro', 'Lobos do Vale', 'Divisão Sombra'];
 const SURNAMES = ['Silva','Souza','Oliveira','Costa','Ramos','Moura','Teixeira','Barros','Duarte','Freitas','Pires','Lacerda','Nunes','Farias','Castro','Rocha','Vieira','Prado','Correia','Batista','Lima','Campos','Arruda','Peixoto','Brandão','Siqueira','Tavares','Macedo','Rezende','Cardoso','Monteiro','Sales','Bezerra','Leal','Fontes','Valente','Queiroz','Matos','Bastos','Coutinho','Aguiar','Falcão','Dantas','Morais'];
@@ -555,14 +555,33 @@ function buildField(tx, ty) {
   return dist;
 }
 let fields = [];
-function buildFields() { fields = FLAG_POS.map(p => buildField(p[0], p[1])); }
+function buildFields() { fields = FLAG_POS.map(p => buildField(p[0], p[1])); computeFlanks(); }
+// pontos de flanco: de cada lado da bandeira (um pouco antes dela, do lado de quem ataca); campos feitos só quando um bot pede
+let FLANK_POS = [], flankCache = [];
+function computeFlanks() {
+  FLANK_POS = []; flankCache = [];
+  for (let i = 0; i < 5; i++) for (let tm = 0; tm < 2; tm++) for (const s of [-1, 1]) {
+    const fx = FLAG_POS[i][0], fy = FLAG_POS[i][1], x = fx + (tm === 0 ? -150 : 150), y = clamp(fy + s * 320, 120, WH - 120);
+    let p = null;
+    if (Math.abs(y - fy) >= 200) {
+      const c0 = Math.floor(x / TILE), r0 = Math.floor(y / TILE);
+      for (let R = 0; R < 4 && !p; R++) for (let dc = -R; dc <= R && !p; dc++) for (let dr = -R; dr <= R; dr++) {
+        const c = c0 + dc, r = r0 + dr; if (c < 0 || r < 0 || c >= MW || r >= MH) continue;
+        const t = grid[gi(c, r)]; if (!BLOCK(t) && t !== T.WIRE && fields[i][gi(c, r)] < 1e8) { p = [(c + .5) * TILE, (r + .5) * TILE]; break; }
+      }
+    }
+    FLANK_POS.push(p);
+  }
+}
+function flankIdx(fi, team, side) { const j = fi * 4 + team * 2 + (side > 0 ? 1 : 0); return FLANK_POS[j] ? 5 + j : -1; }
+function flankField(j) { return flankCache[j] || (flankCache[j] = buildField(FLANK_POS[j][0], FLANK_POS[j][1])); }
 function checkMap() {
   buildFields();
   for (const f of fields) { if (f[gi(2, 25)] >= 1e8 || f[gi(MW - 3, 24)] >= 1e8) return false; }
   return true;
 }
 function fieldDir(u, k) {
-  const f = fields[k]; const c = Math.floor(u.x / TILE), r = Math.floor(u.y / TILE);
+  const f = k < 5 ? fields[k] : flankField(k - 5); const c = Math.floor(u.x / TILE), r = Math.floor(u.y / TILE);
   let best = f[gi(c, r)], bc = c, br = r;
   for (const [dc, dr] of DIRS) {
     const nc = c + dc, nr = r + dr; if (nc < 0 || nr < 0 || nc >= MW || nr >= MH) continue;
@@ -571,7 +590,7 @@ function fieldDir(u, k) {
     const v = f[gi(nc, nr)]; if (v < best) { best = v; bc = nc; br = nr; }
   }
   let tx, ty;
-  if (bc === c && br === r) { tx = FLAG_POS[k][0]; ty = FLAG_POS[k][1]; } else { tx = (bc + .5) * TILE; ty = (br + .5) * TILE; }
+  if (bc === c && br === r) { const P = k < 5 ? FLAG_POS[k] : FLANK_POS[k - 5]; tx = P[0]; ty = P[1]; } else { tx = (bc + .5) * TILE; ty = (br + .5) * TILE; }
   const dx = tx - u.x, dy = ty - u.y, l = Math.hypot(dx, dy) || 1;
   return [dx / l, dy / l];
 }
@@ -897,7 +916,7 @@ function spawnAt(u, sp) {
   }
   u.alive = true; u.downed = false; u.prot = 2; u.ang = u.team === 0 ? 0 : Math.PI; u.lastHitT = -99;
   u.life++; u.netX = u.x; u.netY = u.y; u.wantFire = false; u.mvx = u.mvy = 0;
-  if (u.ai) { const a = u.ai; a.target = null; a.revive = null; a.wander = null; a.obj = pickObjective(u); a.objT = rand(4, 7); a.err = diff().err; a.stuckT = 0; }
+  if (u.ai) { const a = u.ai; a.target = null; a.revive = null; a.wander = null; a.obj = pickObjective(u); a.objT = rand(4, 7); a.err = diff().err; a.stuckT = 0; a.cover = null; a.evade = null; a.coverCd = 0; a.peekUntil = 0; a.supp = -9; a.flank = a.role === 'attack' && Math.random() < .4 ? (Math.random() < .5 ? 1 : -1) : 0; a.flankDone = false; u.sprint = false; }
 }
 function chooseBotSpawn(u) {
   const sps = spawnPoints(u.team); const obj = pickObjective(u); const f = fields[obj];
@@ -1220,11 +1239,44 @@ function computeVisibility() {
 }
 
 // ---------- IA dos bots ----------
+// procura abrigo perto: trincheira, ou um quadrado colado num saco de areia/muro virado para o inimigo
+// (com um ponto do lado para espiar e atirar). retreat = ferido, prefere ficar longe.
+function findCover(u, tg, rad, anchor, retreat) {
+  const c0 = Math.floor(u.x / TILE), r0 = Math.floor(u.y / TILE), R = Math.ceil(rad / TILE);
+  let best = null, bs = 1e9;
+  for (let dc = -R; dc <= R; dc++) for (let dr = -R; dr <= R; dr++) {
+    const c = c0 + dc, r = r0 + dr; if (c < 1 || r < 1 || c >= MW - 1 || r >= MH - 1) continue;
+    const t = grid[gi(c, r)]; if (BLOCK(t) || t === T.WIRE) continue;
+    const x = (c + .5) * TILE, y = (r + .5) * TILE, d = Math.hypot(x - u.x, y - u.y); if (d > rad) continue;
+    if (anchor && d2(x, y, anchor.x, anchor.y) > anchor.r * anchor.r) continue;
+    if ((u.team === 0 && x > WW - BASE_W) || (u.team === 1 && x < BASE_W)) continue;
+    const ex = tg.x - x, ey = tg.y - y, ed = Math.hypot(ex, ey); if (ed < 130) continue;
+    const sc = Math.abs(ex) > Math.abs(ey) ? Math.sign(ex) : 0, sr = sc ? 0 : Math.sign(ey);
+    let kind = 0, peek = null;
+    if (BLOCK(grid[gi(c + sc, r + sr)])) {
+      kind = 2;
+      for (const s of [1, -1]) {
+        const pc = c + sr * s, pr = r + sc * s; if (pc < 0 || pr < 0 || pc >= MW || pr >= MH) continue;
+        const pt = grid[gi(pc, pr)]; if (BLOCK(pt) || pt === T.WIRE) continue;
+        const px = (pc + .5) * TILE, py = (pr + .5) * TILE; if (los(px, py, tg.x, tg.y)) { peek = [px, py]; break; }
+      }
+    } else if (t === T.TRENCH) kind = 1;
+    if (!kind) continue;
+    let taken = false;
+    for (const a of units) if (a !== u && a.ai && a.ai.cover && a.team === u.team && Math.abs(a.ai.cover.x - x) < 1 && Math.abs(a.ai.cover.y - y) < 1) { taken = true; break; }
+    const s = d + (kind === 1 ? 20 : 0) + (kind === 2 && !peek && !retreat ? 70 : 0) + (taken ? 180 : 0) - (retreat ? ed * .45 : 0);
+    if (s < bs) { bs = s; best = { x, y, kind, peek, t: time + rand(4, 6.5) }; }
+  }
+  return best;
+}
+// quem está apontando pra mim (ameaça) vale mais como alvo
+function aimingAt(e, u) { return Math.abs(angDiff(e.ang, Math.atan2(u.y - e.y, u.x - e.x))) < .3; }
 function botThink(u, dt) {
   const ai = u.ai, D = diff();
   const slot = u.w[u.wi], Wp = WEAPONS[slot.id];
   ai.think -= dt;
   if (ai.think <= 0) {
+    const tdt = Math.max(.05, time - (ai.lt || time - .25)); ai.lt = time;
     ai.think = rand(.18, .3);
     // objetivo
     ai.objT -= .25;
@@ -1235,21 +1287,37 @@ function botThink(u, dt) {
       const f = flags[ai.obj];
       if (!f || (ai.role === 'attack' && f.owner === u.team && !f.contested) || Math.random() < .1) ai.obj = pickObjective(u);
     }
-    // alvo
+    if (ai.flankObj !== ai.obj) { ai.flankObj = ai.obj; ai.flankDone = false; }
+    // alvo: o mais perto, mas quem está atirando em mim, quem está fraco e o alvo atual pesam mais
     const range = u.cls === 'sniper' ? 1150 : Math.min(Wp.range * 1.05, 760);
     let best = null, bd = range * range;
     for (const e of units) {
       if (e.team === u.team || !e.alive || e.downed || !visible[u.team].has(e.id)) continue;
-      const dd = d2(u.x, u.y, e.x, e.y); if (dd < bd && los(u.x, u.y, e.x, e.y)) { best = e; bd = dd; }
+      let dd = d2(u.x, u.y, e.x, e.y); if (dd > range * range) continue;
+      if (time - e.shotT < 1.2 && aimingAt(e, u)) dd *= .45;
+      if (e.hp < e.maxHp * .4) dd *= .75;
+      if (e === ai.target) dd *= .65;
+      if (dd < bd && los(u.x, u.y, e.x, e.y)) { best = e; bd = dd; }
     }
-    if (best && best !== ai.target) { ai.target = best; ai.react = rand(.3, .6) * D.react; ai.err = D.err; }
-    else if (!best && ai.target) { if (!ai.target.alive || ai.target.downed || d2(u.x, u.y, ai.target.x, ai.target.y) > (range * 1.2) ** 2) ai.target = null; }
+    if (best && best !== ai.target) { ai.target = best; ai.react = rand(.3, .6) * D.react; ai.err = D.err; ai.tpx = best.x; ai.tpy = best.y; ai.tvx = ai.tvy = 0; ai.lostT = 0; }
+    else if (!best && ai.target) {
+      ai.lostT = (ai.lostT || 0) + tdt;
+      if (!ai.target.alive || ai.target.downed || ai.lostT > 2.5 || d2(u.x, u.y, ai.target.x, ai.target.y) > (range * 1.2) ** 2) ai.target = null;
+    } else ai.lostT = 0;
     ai.los = ai.target ? los(u.x, u.y, ai.target.x, ai.target.y) : false;
-    // médico: procura ferido
+    // velocidade do alvo (para mirar um pouco à frente de quem corre)
+    if (ai.target) { const T2 = ai.target; ai.tvx = lerp(ai.tvx || 0, (T2.x - ai.tpx) / tdt, .5); ai.tvy = lerp(ai.tvy || 0, (T2.y - ai.tpy) / tdt, .5); ai.tpx = T2.x; ai.tpy = T2.y; }
+    // médico: procura caído; sem caído, vai curar quem está ferido
     if (u.cls === 'medico') {
       let bm = null, bdd = 420 * 420;
       for (const a of units) if (a.team === u.team && a.alive && a.downed) { const dd = d2(u.x, u.y, a.x, a.y); if (dd < bdd) { bdd = dd; bm = a; } }
+      if (!bm && u.abCd <= 0) { bdd = 340 * 340; for (const a of units) if (a !== u && a.team === u.team && a.alive && !a.downed && a.hp < a.maxHp * .5) { const dd = d2(u.x, u.y, a.x, a.y); if (dd < bdd) { bdd = dd; bm = a; } } }
       ai.revive = bm;
+    }
+    // granada caindo perto: corre
+    if (!ai.evade || time > ai.evade.t) {
+      ai.evade = null;
+      for (const g of grenades) if (g.src !== u && d2(g.tx, g.ty, u.x, u.y) < 125 * 125 && g.fuse - g.t > .25 && Math.random() < (D.react < .8 ? .85 : D.react < 1.2 ? .7 : .5)) { ai.evade = { x: g.tx, y: g.ty, t: time + (g.fuse - g.t) + .15 }; break; }
     }
     // habilidades
     const tg = ai.target, td = tg ? Math.hypot(tg.x - u.x, tg.y - u.y) : 1e9;
@@ -1261,6 +1329,8 @@ function botThink(u, dt) {
         case 'engenheiro': {
           const f = flags[ai.obj];
           if (!tg && f && f.owner === u.team && d2(u.x, u.y, f.x, f.y) < FLAG_R * FLAG_R && Math.random() < .06) { const sa = u.ang; u.ang = u.team === 0 ? rand(-.6, .6) : Math.PI + rand(-.6, .6); useAbility(u); u.ang = sa; }
+          // sob fogo sem abrigo por perto: ergue sacos de areia na frente
+          else if (tg && td > 220 && time - (ai.supp || -9) < 1 && !ai.cover && Math.random() < .3) { const sa = u.ang; u.ang = Math.atan2(tg.y - u.y, tg.x - u.x); useAbility(u); u.ang = sa; }
           break;
         }
         case 'assalto': if (tg && td < 380 && td > 110) useAbility(u); break;
@@ -1277,28 +1347,80 @@ function botThink(u, dt) {
         }
       }
     }
-    // granada / mina
-    if (tg && u.gren > 0 && td > 140 && td < 310 && Math.random() < .1 && u.cls !== 'engenheiro') throwGrenade(u, tg.x + rand(-25, 25), tg.y + rand(-25, 25));
+    // granada: em quem está escondido (trincheira ou atrás de sacos) ou em grupo; nunca perto de aliado
+    if (u.gren > 0 && u.cls !== 'engenheiro' && Math.random() < .08) {
+      let gp = null, gv = 1.9;
+      for (const e of units) {
+        if (e.team === u.team || !e.alive || e.downed || !visible[u.team].has(e.id)) continue;
+        const de = Math.hypot(e.x - u.x, e.y - u.y); if (de < 150 || de > 470) continue;
+        let v = (tileAt(e.x, e.y) === T.TRENCH ? 1.2 : 0) + (!los(u.x, u.y, e.x, e.y) ? 1.2 : 0);
+        for (const o of units) if (o !== e && o.team === e.team && o.alive && !o.downed && d2(o.x, o.y, e.x, e.y) < 95 * 95) v += .9;
+        if (v <= gv) continue;
+        if (units.some(a => a.team === u.team && a.alive && !a.downed && d2(a.x, a.y, e.x, e.y) < 115 * 115)) continue;
+        gv = v; gp = e;
+      }
+      if (gp) { const sp = D.err * 120; throwGrenade(u, gp.x + rand(-sp, sp), gp.y + rand(-sp, sp)); }
+    }
     if (u.cls === 'engenheiro' && u.minesLeft > 0 && !tg && Math.random() < .015) { const f = flags[ai.obj]; if (f && f.owner === u.team && d2(u.x, u.y, f.x, f.y) < (FLAG_R * 1.4) ** 2) placeMine(u); }
-    // recarregar
-    if (u.reloadT <= 0) { if (slot.mag === 0) startReload(u); else if (!tg && slot.mag < Wp.mag * .4) startReload(u); }
+    // recarregar (no abrigo, se der)
+    if (u.reloadT <= 0) { if (slot.mag === 0) startReload(u); else if ((!tg || (ai.cover && !ai.los)) && slot.mag < Wp.mag * .5) startReload(u); }
     if (u.wi === 1 && u.w[0].res + u.w[0].mag > 0 && !tg) swapWeapon(u);
+    // abrigo: sob fogo, ferido, recarregando, em desvantagem ou sniper parado
+    if (tg && u.cls !== 'assalto' && !(ai.revive && ai.revive.alive)) {
+      const underFire = time - (ai.supp || -9) < 1.6 || time - u.lastHitT < 1.6;
+      let foes = 0, mates = 0;
+      for (const o of units) { if (!o.alive || o.downed) continue; const dd = d2(o.x, o.y, u.x, u.y); if (o.team === u.team) { if (dd < 300 * 300) mates++; } else if (dd < 520 * 520 && visible[u.team].has(o.id)) foes++; }
+      const hurt = u.hp < u.maxHp * .38;
+      const want = underFire || hurt || u.reloadT > 0 || foes >= mates + 2 || (u.cls === 'sniper' && td > 380);
+      if (ai.cover && (time > ai.cover.t || (!want && time > ai.cover.t - 2))) { ai.cover = null; ai.coverCd = time + (hurt ? .5 : rand(2.5, 4)); }
+      if (want && !ai.cover && time > (ai.coverCd || 0)) {
+        const f = flags[ai.obj], near = f && Math.hypot(f.x - u.x, f.y - u.y) < FLAG_R * 1.6 && !hurt;
+        ai.cover = findCover(u, tg, hurt ? 260 : 175, near ? { x: f.x, y: f.y, r: FLAG_R * .95 } : null, hurt);
+        if (!ai.cover) ai.coverCd = time + 1.5;
+        else { ai.hideUntil = time + rand(.5, 1.1); ai.peekUntil = 0; ai.retreat = hurt; }
+      }
+    } else if (ai.cover && (!tg || time > ai.cover.t)) { ai.cover = null; ai.coverCd = time + 1; }
+    // tiro passando perto deixa a mira pior por um instante
+    if (ai.supp && time - ai.supp < .3 && !ai.suppHit) { ai.suppHit = true; ai.err = Math.max(ai.err, D.err * .8); } else if (time - (ai.supp || -9) > .3) ai.suppHit = false;
     // anti-travamento
-    if (Math.hypot(u.x - ai.lx, u.y - ai.ly) < 6 && (Math.abs(u.mvx) + Math.abs(u.mvy) > .2)) { ai.stuckT += .25; if (ai.stuckT > 1.2) { ai.jitT = .6; const a = rand(7); ai.jx = Math.cos(a); ai.jy = Math.sin(a); ai.stuckT = 0; ai.wander = null; } } else ai.stuckT = 0;
+    if (Math.hypot(u.x - ai.lx, u.y - ai.ly) < 6 && (Math.abs(u.mvx) + Math.abs(u.mvy) > .2)) { ai.stuckT += .25; if (ai.stuckT > 1.2) { ai.jitT = .6; const a = rand(7); ai.jx = Math.cos(a); ai.jy = Math.sin(a); ai.stuckT = 0; ai.wander = null; if (ai.cover) { ai.cover = null; ai.coverCd = time + 2; } } } else ai.stuckT = 0;
     ai.lx = u.x; ai.ly = u.y;
   }
 
   // ---- movimento ----
   const tg = ai.target && ai.target.alive && !ai.target.downed ? ai.target : null;
-  let dx = 0, dy = 0, spf = 1;
+  let dx = 0, dy = 0, spf = 1, held = false;
+  u.sprint = false;
   if (ai.jitT > 0) { ai.jitT -= dt; dx = ai.jx; dy = ai.jy; }
-  else if (ai.revive && ai.revive.alive && ai.revive.downed) {
+  else if (ai.evade && time < ai.evade.t) {
+    const ex = u.x - ai.evade.x, ey = u.y - ai.evade.y, l = Math.hypot(ex, ey) || 1;
+    if (l < 150) { dx = ex / l; dy = ey / l; u.sprint = true; held = true; }
+  }
+  else if (ai.revive && ai.revive.alive && (ai.revive.downed || ai.revive.hp < ai.revive.maxHp * .5)) {
     const rx = ai.revive.x - u.x, ry = ai.revive.y - u.y, l = Math.hypot(rx, ry);
-    if (l > 22) { dx = rx / l; dy = ry / l; }
+    if (l > (ai.revive.downed ? 22 : 90)) { dx = rx / l; dy = ry / l; if (l > 200 && !tg) u.sprint = true; }
+  } else if (ai.cover) {
+    // vai pro abrigo; lá dentro, esconde e espia pelo lado para atirar
+    held = true;
+    if (time > ai.hideUntil && !ai.peekUntil && ai.cover.peek && !ai.retreat && u.reloadT <= 0 && u.w[u.wi].mag > 0) ai.peekUntil = time + rand(1.1, 2.1);
+    if (ai.peekUntil && time > ai.peekUntil) { ai.peekUntil = 0; ai.hideUntil = time + rand(.7, 1.5); }
+    if (ai.retreat && u.hp > u.maxHp * .7) ai.retreat = false;
+    const goal = ai.peekUntil && ai.cover.peek ? ai.cover.peek : [ai.cover.x, ai.cover.y];
+    const gx = goal[0] - u.x, gy = goal[1] - u.y, l = Math.hypot(gx, gy);
+    if (l > 9) { dx = gx / l; dy = gy / l; if (l > 70 && ai.retreat) u.sprint = true; } else spf = 0;
   } else {
     const f = flags[ai.obj] || flags[2];
     const fd = Math.hypot(f.x - u.x, f.y - u.y);
-    if (fd > FLAG_R * .7) { [dx, dy] = fieldDir(u, f.i); }
+    if (fd > FLAG_R * .7) {
+      // flanco: parte dos atacantes dá a volta pelo lado antes de entrar na bandeira
+      let k = f.i;
+      if (ai.flank && !ai.flankDone && f.owner !== u.team && fd > 360) {
+        const fk = flankIdx(f.i, u.team, ai.flank), fp = fk >= 0 ? FLANK_POS[fk - 5] : null;
+        if (!fp || Math.hypot(fp[0] - u.x, fp[1] - u.y) < 90) ai.flankDone = true; else k = fk;
+      }
+      [dx, dy] = fieldDir(u, k);
+      if (!tg && fd > 500 && u.cls !== 'metralhador' && u.cls !== 'sniper') u.sprint = true;
+    }
     else {
       ai.wanderT -= dt;
       if (!ai.wander || ai.wanderT <= 0) { const a = rand(7), r = rand(FLAG_R * .65); ai.wander = [f.x + Math.cos(a) * r, f.y + Math.sin(a) * r]; ai.wanderT = rand(2, 4); }
@@ -1306,20 +1428,23 @@ function botThink(u, dt) {
       if (l > 12) { dx = wx / l; dy = wy / l; spf = .6; }
     }
   }
-  if (tg && !(ai.revive && ai.revive.downed)) {
+  if (tg && !held && !(ai.revive && ai.revive.alive)) {
     const td = Math.hypot(tg.x - u.x, tg.y - u.y);
+    u.sprint = false;
     switch (u.cls) {
       case 'sniper': if (ai.los) spf = 0; break;
       case 'radio': if (ai.los) spf *= .35; break;
       case 'metralhador': if (ai.los && td > 170) { u.deployed = true; spf = 0; } else u.deployed = false; break;
-      case 'assalto': if (td < 460) { dx = (tg.x - u.x) / td; dy = (tg.y - u.y) / td; spf = 1; } break;
+      case 'assalto': if (td < 460) { dx = (tg.x - u.x) / td; dy = (tg.y - u.y) / td; spf = 1; if (td > 160 && !ai.los) u.sprint = true; } break;
       default: {
         ai.strafeT -= dt; if (ai.strafeT <= 0) { ai.strafe *= -1; ai.strafeT = rand(.6, 1.4); }
         const px = -(tg.y - u.y) / td, py = (tg.x - u.x) / td;
         dx = dx * .5 + px * ai.strafe * .6; dy = dy * .5 + py * ai.strafe * .6; spf = .55;
       }
     }
-  } else if (u.cls === 'metralhador') u.deployed = false;
+  } else if (u.cls === 'metralhador' && !(held && ai.cover && spf === 0 && ai.los)) u.deployed = false;
+  if (held && u.cls === 'metralhador' && spf === 0 && ai.los) u.deployed = true;
+  if (u.sprint && (u.wantFire || u.reloadT > 0)) u.sprint = false;
   const l = Math.hypot(dx, dy) || 1;
   u.mvx = dx / l * spf; u.mvy = dy / l * spf;
   if (!dx && !dy) { u.mvx = u.mvy = 0; }
@@ -1327,16 +1452,18 @@ function botThink(u, dt) {
   // ---- mira / tiro ----
   u.wantFire = false;
   if (tg) {
-    const want = Math.atan2(tg.y - u.y, tg.x - u.x);
+    // mira um pouco à frente de quem está andando (bala leva tempo pra chegar)
+    const td0 = Math.hypot(tg.x - u.x, tg.y - u.y), lt = td0 / Wp.speed * D.lead;
+    const ax = tg.x + (ai.tvx || 0) * lt, ay = tg.y + (ai.tvy || 0) * lt;
+    const want = Math.atan2(ay - u.y, ax - u.x);
     ai.err = Math.max(D.errMin, ai.err - dt * D.decay);
-    const noise = Math.sin(time * 2.7 + u.id * 1.7) * ai.err;
+    const noise = Math.sin(time * 2.7 + u.id * 1.7) * ai.err * (spf === 0 ? .75 : 1);
     u.ang += angDiff(u.ang, want + noise) * Math.min(1, dt * 9);
     ai.react -= dt;
-    if (ai.react <= 0 && ai.los && Math.abs(angDiff(u.ang, want)) < .35) {
-      const td = Math.hypot(tg.x - u.x, tg.y - u.y);
-      if (td < Wp.range * .98) {
+    if (ai.react <= 0 && ai.los && !u.sprint && Math.abs(angDiff(u.ang, want)) < .35) {
+      if (td0 < Wp.range * .98) {
         if (slot.id === 'mg' || slot.id === 'smg' || slot.id === 'fuzil' || slot.id === 'fuzilR') {
-          if (ai.burstPause > 0) ai.burstPause -= dt; else { u.wantFire = true; ai.burst += dt; if (ai.burst > (slot.id === 'mg' ? 1.4 : .55)) { ai.burst = 0; ai.burstPause = rand(.25, .6); } }
+          if (ai.burstPause > 0) ai.burstPause -= dt; else { u.wantFire = true; ai.burst += dt; if (ai.burst > (slot.id === 'mg' ? 1.4 : td0 > 450 ? .3 : .55)) { ai.burst = 0; ai.burstPause = rand(.25, .6) * (td0 > 450 ? 1.4 : 1); } }
         } else u.wantFire = true;
       }
     }
@@ -1433,6 +1560,7 @@ function updateBullets(dt) {
       if (!u.alive || u.downed || u.team === b.team || u.id === b.skip) continue;
       if (Math.abs(u.x - b.x) > seg + 30 || Math.abs(u.y - b.y) > seg + 30) continue;
       const t = segCircle(b.x, b.y, ex, ey, u.x, u.y, u.r); if (t >= 0 && t < ht) { ht = t; hu = u; }
+      else if (u.ai && segCircle(b.x, b.y, ex, ey, u.x, u.y, 50) >= 0) u.ai.supp = time;
     }
     if (hu) {
       const tl = tileAt(hu.x, hu.y);
